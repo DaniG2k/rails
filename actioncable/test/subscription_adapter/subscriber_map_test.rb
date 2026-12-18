@@ -38,13 +38,22 @@ class SubscriberMapTest < ActionCable::TestCase
   test "remove_subscriber leaves the remaining subscribers in order" do
     setup_subscription_map
     received = []
-    subscribers = 3.times.map { |i| -> _message { received << i } }
+    subscribers = 4.times.map { |i| -> _message { received << i } }
     subscribers.each { |subscriber| @subscription_map.add_subscriber("channel", subscriber, nil) }
 
-    @subscription_map.remove_subscriber("channel", subscribers[1])
-    @subscription_map.broadcast("channel", "message")
+    assert_not_called(@subscription_map, :remove_channel) do
+      @subscription_map.remove_subscriber("channel", subscribers[1])
+      @subscription_map.remove_subscriber("channel", -> _message { })
+    end
 
-    assert_equal [0, 2], received
+    @subscription_map.broadcast("channel", "message")
+    assert_equal [0, 2, 3], received
+
+    assert_called(@subscription_map, :remove_channel, times: 1) do
+      @subscription_map.remove_subscriber("channel", subscribers[0])
+      @subscription_map.remove_subscriber("channel", subscribers[2])
+      @subscription_map.remove_subscriber("channel", subscribers[3])
+    end
   end
 
   test "a repeated subscriber receives each broadcast twice until removed" do
@@ -55,27 +64,40 @@ class SubscriberMapTest < ActionCable::TestCase
     @subscription_map.add_subscriber("channel", subscriber, nil)
     @subscription_map.add_subscriber("channel", -> _message { received << :other }, nil)
     @subscription_map.add_subscriber("channel", subscriber, nil)
+    @subscription_map.add_subscriber("channel", -> _message { received << :third }, nil)
     @subscription_map.broadcast("channel", "first")
     @subscription_map.remove_subscriber("channel", subscriber)
     @subscription_map.broadcast("channel", "second")
 
-    assert_equal ["first", :other, "first", :other], received
+    assert_equal ["first", :other, "first", :third, :other, :third], received
   end
 
   test "a subscriber that changes its hash when called can still unsubscribe" do
     setup_subscription_map
-    subscriber = []
-    def subscriber.call(message)
+    first = []
+    def first.call(message)
+      self << message
+    end
+    after_indexed = []
+    def after_indexed.call(message)
       self << message
     end
 
-    @subscription_map.add_subscriber("channel", -> _message { }, nil)
-    @subscription_map.add_subscriber("channel", subscriber, nil)
-    @subscription_map.broadcast("channel", "first")
-    @subscription_map.remove_subscriber("channel", subscriber)
-    @subscription_map.broadcast("channel", "second")
+    @subscription_map.add_subscriber("first_channel", first, nil)
+    @subscription_map.add_subscriber("first_channel", -> _message { }, nil)
+    @subscription_map.broadcast("first_channel", "first")
+    @subscription_map.remove_subscriber("first_channel", first)
+    @subscription_map.broadcast("first_channel", "second")
 
-    assert_equal ["first"], subscriber
+    @subscription_map.add_subscriber("indexed_channel", -> _message { }, nil)
+    @subscription_map.add_subscriber("indexed_channel", -> _message { }, nil)
+    @subscription_map.add_subscriber("indexed_channel", after_indexed, nil)
+    @subscription_map.broadcast("indexed_channel", "first")
+    @subscription_map.remove_subscriber("indexed_channel", after_indexed)
+    @subscription_map.broadcast("indexed_channel", "second")
+
+    assert_equal ["first"], first
+    assert_equal ["first"], after_indexed
   end
 
   test "remove_subscriber removes a method subscriber by equality" do
